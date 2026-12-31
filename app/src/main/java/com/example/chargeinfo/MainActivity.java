@@ -26,6 +26,7 @@ public class MainActivity extends Activity {
     private long startTime, duration;
     private int startLevel, endLevel;
     private double startMah = -1, endMah = -1;
+    private double avgMa = -1; // smoothed current for the time estimate
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -115,7 +116,23 @@ public class MainActivity extends Activity {
         s.append(isPlugged ? "\u26A1 CONNECTED\n\n" : "NOT CONNECTED\n\n");
         s.append("Battery: ").append(level).append("%\n");
         s.append("Status: ").append(statusName(status)).append("\n");
-        s.append("Source: ").append(sourceName(plugged)).append("\n\n");
+        s.append("Source: ").append(sourceName(plugged)).append("\n");
+
+        boolean charging = isPlugged && status == BatteryManager.BATTERY_STATUS_CHARGING;
+        if (charging && ma >= 0) {
+            avgMa = avgMa < 0 ? ma : avgMa * 0.9 + ma * 0.1;
+        } else {
+            avgMa = -1;
+        }
+        if (status == BatteryManager.BATTERY_STATUS_FULL || level >= 100) {
+            s.append("Time to full: Full\n");
+        } else if (charging) {
+            long left = Build.VERSION.SDK_INT >= 28 ? bm.computeChargeTimeRemaining() : -1;
+            if (left <= 0) left = estimate(level, mah, avgMa);
+            s.append("Time to full: ")
+                    .append(left > 0 ? "about " + time(left) : "calculating...").append("\n");
+        }
+        s.append("\n");
 
         s.append(String.format(Locale.US, "Voltage: %.2f V\n", volts));
         if (ma >= 0) {
@@ -138,11 +155,6 @@ public class MainActivity extends Activity {
             s.append("mAh: not supported on this phone\n");
         }
 
-        if (isPlugged && Build.VERSION.SDK_INT >= 28) {
-            long left = bm.computeChargeTimeRemaining();
-            if (left > 0) s.append("Time to full: ").append(time(left)).append("\n");
-        }
-
         if (startTime > 0) {
             s.append(isPlugged ? "\nTHIS SESSION\n" : "\nLAST SESSION\n");
             s.append("Time charging: ").append(time(duration)).append("\n");
@@ -154,6 +166,15 @@ public class MainActivity extends Activity {
         }
 
         text.setText(s.toString());
+    }
+
+    // Charging slows down near the end, so count the part above 80% twice
+    private static long estimate(int level, double mah, double ma) {
+        if (level <= 0 || mah <= 0 || ma < 50) return -1;
+        double full = mah * 100 / level;
+        double fast = full * Math.max(0, 80 - level) / 100;
+        double slow = full * (100 - Math.max(80, level)) / 100;
+        return (long) ((fast + slow * 2) / ma * 3600000);
     }
 
     private static String time(long ms) {
